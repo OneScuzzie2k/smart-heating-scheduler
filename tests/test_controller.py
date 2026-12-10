@@ -52,6 +52,20 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             await self.repo.save_week(self.zone.id, raw, LIMITS, 1)
         self.assertEqual(before, self.repo.snapshot())
 
+    async def test_resume_only_persists_when_a_manual_hold_needs_clearing(self):
+        self.controller._previous[self.zone.id] = HEAT
+        writes = self.store.writes
+        await self.controller.resume(self.zone)
+        self.assertEqual(self.store.writes, writes)
+        self.assertNotIn(self.zone.id, self.controller._previous)
+        await self.repo.save_hold(self.zone.id, Hold("manual", 22, None), LIMITS)
+        writes = self.store.writes
+        await self.controller.resume(self.zone)
+        self.assertEqual(self.store.writes, writes + 1)
+        self.assertIsNone(self.repo.read(self.zone.id, LIMITS)[1])
+        await self.controller.resume(self.zone)
+        self.assertEqual(self.store.writes, writes + 1)
+
     async def test_two_editors_cannot_overwrite_each_other(self):
         results = await asyncio.gather(
             self.repo.save_week(self.zone.id, raw_week(), LIMITS, 1),

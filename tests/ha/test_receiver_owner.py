@@ -117,6 +117,71 @@ class OwnerTests(ReceiverFixture, unittest.IsolatedAsyncioTestCase):
             await self.manager.owner.set_mode("a", "off")
         self.assertEqual(len(self.adapter.mode_writes), count)
 
+    async def test_resume_audits_overlap_but_mode_guard_and_write_wait_for_both(self):
+        await self.enable()
+        await self.manager.owner.set_mode("a", "manual", 18)
+        started, finished = set(), set()
+        ready = asyncio.Event()
+        read_week, read_clock = self.adapter.read, self.adapter.read_clock
+        read_state, write_control = self.adapter.read_state, self.adapter.write_control
+
+        async def audit(name, read):
+            started.add(name)
+            if len(started) == 2:
+                ready.set()
+            await ready.wait()
+            result = await read()
+            finished.add(name)
+            return result
+
+        async def state():
+            self.assertEqual(finished, {"week", "clock"})
+            return await read_state()
+
+        async def week():
+            return await audit("week", read_week)
+
+        async def clock():
+            return await audit("clock", read_clock)
+
+        async def write(attrs):
+            self.assertEqual(finished, {"week", "clock"})
+            await write_control(attrs)
+
+        with (
+            patch.object(self.adapter, "read", side_effect=week),
+            patch.object(self.adapter, "read_clock", side_effect=clock),
+            patch.object(self.adapter, "read_state", side_effect=state),
+            patch.object(self.adapter, "write_control", side_effect=write),
+        ):
+            await asyncio.wait_for(self.manager.owner.resume("a"), 1)
+        self.assertEqual(self.adapter.state["mode"], "schedule")
+        self.assertEqual(
+            self.manager.owner.record("a")["clock_checked"], self.adapter.now.isoformat()
+        )
+
+    async def test_resume_rejects_changed_week_and_late_external_boost_without_mode_writes(self):
+        await self.enable()
+        await self.manager.owner.set_mode("a", "manual", 18)
+        writes = len(self.adapter.mode_writes)
+        original = deepcopy(self.adapter.schedule)
+        self.adapter.schedule["mon"][0]["centi"] = 1700
+        with self.assertRaises(ValidationError):
+            await self.manager.owner.resume("a")
+        self.assertEqual(len(self.adapter.mode_writes), writes)
+        self.adapter.schedule = original
+        read_week = self.adapter.read
+
+        async def external_boost_during_audit():
+            result = await read_week()
+            self.adapter.state.update(mode="boost", system=5, hold=1, target=2200, duration=30)
+            return result
+
+        with patch.object(self.adapter, "read", side_effect=external_boost_during_audit):
+            with self.assertRaises(ValidationError):
+                await self.manager.owner.resume("a")
+        self.assertEqual(len(self.adapter.mode_writes), writes)
+
     async def test_restart_reuses_lease_but_external_manual_off_and_changed_boost_win(self):
         await self.enable()
         await self.write(20, "preheat")

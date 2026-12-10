@@ -619,7 +619,11 @@ class Controls(InsightControls):
                 "clear_history",
                 "restore_configuration",
             }:
-                await self.repository.smart_save(zone_id, data, zone.limits)
+                if data != self.smart_record(zone_id):
+                    await self.repository.smart_save(zone_id, data, zone.limits)
             if action == "policy":
                 self._refresh_completion_listeners()
-        await self.async_evaluate()
+        if action in {"resume", "thermostat_mode"}:
+            await self.async_evaluate(zone_ids={zone_id})
+        else:
+            await self.async_evaluate()

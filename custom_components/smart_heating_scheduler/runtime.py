@@ -234,7 +234,7 @@ class Runtime(Controls):
             supported = False
         return Observation(True, supported, state.state, target, boosted, until, boost_unknown)
 
-    async def async_evaluate(self):
+    async def async_evaluate(self, zone_ids=None):
         async with self._lock:
             if self._closed:
                 return
@@ -242,13 +242,13 @@ class Runtime(Controls):
 
             self.controller.timezone = ZoneInfo(self.hass.config.time_zone)
             now = dt_util.utcnow()
-            deadlines = []
             for zone in self.zones.values():
+                if zone_ids is not None and zone.id not in zone_ids:
+                    continue
                 try:
                     self.status[zone.id] = await self._smart_evaluate(
                         zone, self._observation(zone.id), now
                     )
-                    deadlines.append(self.status[zone.id]["next_evaluation"])
                 except (ValidationError, OSError):
                     self.status[zone.id] = {
                         "target": None,
@@ -258,6 +258,12 @@ class Runtime(Controls):
                         "observe_only": True,
                     }
                     _LOGGER.error("Preview calculation failed for zone %s", zone.id)
+            # A per-zone action must keep every other zone's existing deadline.
+            deadlines = [
+                status["next_evaluation"]
+                for zid, status in self.status.items()
+                if zid in self.zones and status.get("next_evaluation") is not None
+            ]
             if self._cancel_deadline:
                 self._cancel_deadline()
                 self._cancel_deadline = None

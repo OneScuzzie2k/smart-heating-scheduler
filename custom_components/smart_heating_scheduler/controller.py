@@ -129,5 +129,7 @@ class PreviewController:
     async def resume(self, zone: Zone) -> None:
         """Clear preview hold only; never turn on a physically off thermostat."""
         async with self._lock:
-            await self.repository.save_hold(zone.id, None, zone.limits)
+            current = self.repository.read(zone.id, zone.limits)
+            if current is None or current[1] is not None:
+                await self.repository.save_hold(zone.id, None, zone.limits)
             self._previous.pop(zone.id, None)

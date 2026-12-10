@@ -34,6 +34,36 @@ from custom_components.smart_heating_scheduler.sensor import async_setup_entry a
 
 
 class HomeAssistantRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_does_not_wait_for_other_zone_and_preserves_its_deadline(self):
+        from dataclasses import replace
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        await self.configure_builtin()
+        other = replace(self.runtime.zones["zone_a"], id="zone_b")
+        self.runtime.zones[other.id] = other
+        self.runtime.mappings[other.id] = self.runtime.mappings["zone_a"]
+        deadline = dt_util.utcnow() + timedelta(seconds=5)
+        other_status = {"source": "schedule", "next_evaluation": deadline}
+        self.runtime.status[other.id] = other_status
+        evaluate = self.runtime._smart_evaluate
+
+        async def selected_zone_only(zone, observation, now):
+            if zone.id == other.id:
+                await asyncio.Event().wait()  # A slow unrelated receiver must not block Resume.
+            return await evaluate(zone, observation, now)
+
+        with (
+            patch.object(self.runtime, "_smart_evaluate", side_effect=selected_zone_only),
+            patch(
+                "custom_components.smart_heating_scheduler.runtime.async_track_point_in_utc_time"
+            ) as track,
+        ):
+            await asyncio.wait_for(self.runtime.async_control_action("resume", "zone_a", {}), 1)
+        self.assertIs(self.runtime.status[other.id], other_status)
+        self.assertEqual(track.call_args.args[2], deadline)
+
     async def test_native_owner_keeps_preheat_and_additive_occupancy_in_the_real_rule_pipeline(
         self,
     ):

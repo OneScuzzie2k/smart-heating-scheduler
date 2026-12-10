@@ -287,19 +287,34 @@ class ReceiverOwner:
                 raise ValidationError(
                     "Review and import the receiver week before resuming; saved schedules differ"
                 )
-            if await adapter.read() != owner["week"]:
+            # Independent fresh reads can share the radio round-trip window.
+            # Wait for every result, including failures, before leaving this lock.
+            week_read, clock = await asyncio.gather(
+                adapter.read(), adapter.read_clock(), return_exceptions=True
+            )
+            for result in (week_read, clock):
+                if isinstance(result, BaseException):
+                    raise result
+            if week_read != owner["week"]:
                 raise ValidationError(
                     "Receiver week differs from its verified copy; reconcile the timetable first"
                 )
-            current = await adapter.read_state()
-            if not clock_report(
-                await adapter.read_clock(), self.runtime.hass.config.time_zone, dt_util.utcnow()
-            )["verified"]:
+            if not clock_report(clock, self.runtime.hass.config.time_zone, dt_util.utcnow())[
+                "verified"
+            ]:
                 raise ValidationError("Receiver clock needs review before resuming Schedule")
+            # Keep the physical-mode/boost guard fresh AFTER the slower audits.
+            current = await adapter.read_state()
             if current["mode"] == "boost" and not self.owned_boost(owner, current):
                 raise ValidationError("An external native boost must finish before resuming")
             # Explicit Resume is permission to leave physical Off/Manual.
-            owner.update(state="activating", error=None, lease=None)
+            owner.update(
+                state="activating",
+                error=None,
+                lease=None,
+                clock_checked=dt_util.utcnow().isoformat(),
+                timezone=self.runtime.hass.config.time_zone,
+            )
             await self.save(zid, owner)
             await adapter.write_control({"system_mode": 4, "temp_setpoint_hold": 0})
             actual = await adapter.read_state()

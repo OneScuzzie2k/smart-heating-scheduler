@@ -1,3 +1,10 @@
+# 0.6.0-dev.6 — faster receiver mode switching
+
+- Overlap fresh weekly timetable and clock audits before resuming native Schedule; keep the fresh physical-mode/boost guard afterward and verify Schedule after writing.
+- Refresh only the addressed zone after Manual/Off/Schedule commands, retaining other zones' scheduled deadlines.
+- Avoid rewriting unchanged smart state or clearing an already-empty HA hold. Reuse the clock verification timestamp from Resume rather than auditing it twice.
+- Existing receiver ownership, schedules and policies are unchanged. Compatible with the existing Hive card; integration reload or HA restart required.
+
 # 0.6.0-dev.2 — guarded native timer qualification
 
 - Inspect actual receiver Schedule/Manual/Off/Boost attributes separately from HA's heat/off state.
