@@ -62,6 +62,8 @@ class Runtime(Controls):
         self._lock = asyncio.Lock()
         self._closed = False
         self._evaluation_tasks = set()
+        self._evaluation_task = None
+        self._evaluation_requested = False
         self._init_controls()
         self.receivers = ReceiverSchedules(
             self, Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.receivers", atomic_writes=True)
@@ -171,9 +173,20 @@ class Runtime(Controls):
             return
         if getattr(event, "event_type", None) == EVENT_CORE_CONFIG_UPDATE:
             self._invalidate_insights()
-        task = self.hass.async_create_task(self.async_evaluate())
+        self._evaluation_requested = True
+        if self._evaluation_task is not None and not self._evaluation_task.done():
+            return
+        task = self.hass.async_create_task(self._async_evaluate_pending())
+        self._evaluation_task = task
         self._evaluation_tasks.add(task)
         task.add_done_callback(self._evaluation_tasks.discard)
+
+    async def _async_evaluate_pending(self):
+        # Receiver reports often arrive in bursts. Keep one worker, with one
+        # further evaluation if data changes while it is reading the devices.
+        while self._evaluation_requested and not self._closed:
+            self._evaluation_requested = False
+            await self.async_evaluate()
 
     @callback
     def _smart_changed(self, event):
@@ -236,43 +249,47 @@ class Runtime(Controls):
 
     async def async_evaluate(self, zone_ids=None):
         async with self._lock:
-            if self._closed:
-                return
-            from zoneinfo import ZoneInfo
+            await self._async_evaluate_locked(zone_ids)
 
-            self.controller.timezone = ZoneInfo(self.hass.config.time_zone)
-            now = dt_util.utcnow()
-            for zone in self.zones.values():
-                if zone_ids is not None and zone.id not in zone_ids:
-                    continue
-                try:
-                    self.status[zone.id] = await self._smart_evaluate(
-                        zone, self._observation(zone.id), now
-                    )
-                except (ValidationError, OSError):
-                    self.status[zone.id] = {
-                        "target": None,
-                        "source": "error",
-                        "error": "storage_or_validation",
-                        "reason": "Review storage and zone limits",
-                        "observe_only": True,
-                    }
-                    _LOGGER.error("Preview calculation failed for zone %s", zone.id)
-            # A per-zone action must keep every other zone's existing deadline.
-            deadlines = [
-                status["next_evaluation"]
-                for zid, status in self.status.items()
-                if zid in self.zones and status.get("next_evaluation") is not None
-            ]
-            if self._cancel_deadline:
-                self._cancel_deadline()
-                self._cancel_deadline = None
-            if deadlines:
-                self._cancel_deadline = async_track_point_in_utc_time(
-                    self.hass, self._changed, min(deadlines)
+    async def _async_evaluate_locked(self, zone_ids=None):
+        """Evaluate while the caller owns the runtime lock."""
+        if self._closed:
+            return
+        from zoneinfo import ZoneInfo
+
+        self.controller.timezone = ZoneInfo(self.hass.config.time_zone)
+        now = dt_util.utcnow()
+        for zone in self.zones.values():
+            if zone_ids is not None and zone.id not in zone_ids:
+                continue
+            try:
+                self.status[zone.id] = await self._smart_evaluate(
+                    zone, self._observation(zone.id), now
                 )
-            for listener in tuple(self.listeners):
-                listener()
+            except (ValidationError, OSError):
+                self.status[zone.id] = {
+                    "target": None,
+                    "source": "error",
+                    "error": "storage_or_validation",
+                    "reason": "Review storage and zone limits",
+                    "observe_only": True,
+                }
+                _LOGGER.error("Preview calculation failed for zone %s", zone.id)
+        # A per-zone action must keep every other zone's existing deadline.
+        deadlines = [
+            status["next_evaluation"]
+            for zid, status in self.status.items()
+            if zid in self.zones and status.get("next_evaluation") is not None
+        ]
+        if self._cancel_deadline:
+            self._cancel_deadline()
+            self._cancel_deadline = None
+        if deadlines:
+            self._cancel_deadline = async_track_point_in_utc_time(
+                self.hass, self._changed, min(deadlines)
+            )
+        for listener in tuple(self.listeners):
+            listener()
 
     async def async_save_week(self, zone_id, week, revision):
         zone = self.zones[zone_id]
@@ -299,6 +316,7 @@ class Runtime(Controls):
         if self._closed:
             return
         self._closed = True
+        self._evaluation_requested = False
         self.receivers.close()
         for task in tuple(self._evaluation_tasks):
             task.cancel()

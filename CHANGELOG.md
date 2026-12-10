@@ -1,3 +1,9 @@
+# 0.6.0-dev.7 — prevent automatic refresh backlogs
+
+- Coalesce receiver report bursts into one automatic evaluation worker, retaining a follow-up evaluation for changes received while it runs.
+- Complete a mode command's selected-zone evaluation before releasing its lock, so automatic refreshes cannot queue ahead of its acknowledgement.
+- Retain all dev.6 verification and deadline guards. No storage format or heating policy changes.
+
 # 0.6.0-dev.6 — faster receiver mode switching
 
 - Overlap fresh weekly timetable and clock audits before resuming native Schedule; keep the fresh physical-mode/boost guard afterward and verify Schedule after writing.

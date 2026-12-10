@@ -623,7 +623,10 @@ class Controls(InsightControls):
                     await self.repository.smart_save(zone_id, data, zone.limits)
             if action == "policy":
                 self._refresh_completion_listeners()
-        if action in {"resume", "thermostat_mode"}:
-            await self.async_evaluate(zone_ids={zone_id})
-        else:
+            if action in {"resume", "thermostat_mode"}:
+                # Confirm the addressed zone before releasing the command lock.
+                # Automatic report-triggered refreshes must not jump ahead of
+                # this command's final evaluation and delay its acknowledgement.
+                await self._async_evaluate_locked(zone_ids={zone_id})
+        if action not in {"resume", "thermostat_mode"}:
             await self.async_evaluate()

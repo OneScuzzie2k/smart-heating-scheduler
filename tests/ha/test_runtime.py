@@ -34,6 +34,60 @@ from custom_components.smart_heating_scheduler.sensor import async_setup_entry a
 
 
 class HomeAssistantRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_report_bursts_share_one_worker_and_keep_a_followup_evaluation(self):
+        await self.configure_builtin()
+        entered, release = asyncio.Event(), asyncio.Event()
+        generation, observed = [0], []
+        evaluate = self.runtime._smart_evaluate
+
+        async def paused_evaluation(zone, observation, now):
+            observed.append(generation[0])
+            if len(observed) == 1:
+                entered.set()
+                await release.wait()
+            return await evaluate(zone, observation, now)
+
+        with patch.object(self.runtime, "_smart_evaluate", side_effect=paused_evaluation):
+            for _ in range(100):
+                self.runtime._changed(None)
+            await asyncio.wait_for(entered.wait(), 1)
+            generation[0] = 1
+            for _ in range(100):
+                self.runtime._changed(None)
+            self.assertEqual(len(self.runtime._evaluation_tasks), 1)
+            release.set()
+            await self.hass.async_block_till_done(wait_background_tasks=True)
+        self.assertEqual(observed, [0, 1])
+        self.assertFalse(self.runtime._evaluation_tasks)
+
+    async def test_mode_acknowledgement_precedes_report_triggered_background_refresh(self):
+        await self.configure_builtin()
+        release = asyncio.Event()
+        resume, evaluate = self.runtime.controller.resume, self.runtime._smart_evaluate
+
+        async def receiver_report_during_resume(zone):
+            self.runtime._changed(None)
+            await asyncio.sleep(0)  # The automatic worker is now waiting on the command lock.
+            await resume(zone)
+
+        async def slow_background_evaluation(zone, observation, now):
+            if asyncio.current_task() in self.runtime._evaluation_tasks:
+                await release.wait()
+            return await evaluate(zone, observation, now)
+
+        with (
+            patch.object(
+                self.runtime.controller, "resume", side_effect=receiver_report_during_resume
+            ),
+            patch.object(self.runtime, "_smart_evaluate", side_effect=slow_background_evaluation),
+        ):
+            try:
+                await asyncio.wait_for(self.runtime.async_control_action("resume", "zone_a", {}), 2)
+                self.assertIn("zone_a", self.runtime.status)
+            finally:
+                release.set()
+                await self.hass.async_block_till_done(wait_background_tasks=True)
+
     async def test_resume_does_not_wait_for_other_zone_and_preserves_its_deadline(self):
         from dataclasses import replace
         from datetime import timedelta
